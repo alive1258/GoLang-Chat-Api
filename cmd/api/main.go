@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"real-time-chat-api/config"
+	"real-time-chat-api/internal/ai"
 	"real-time-chat-api/internal/auth"
 	"real-time-chat-api/internal/database"
 	"real-time-chat-api/internal/logger"
@@ -25,40 +26,50 @@ func main() {
 	cfg := config.Load()
 	ctx := context.Background()
 
-	// DB
 	pg, err := database.New(ctx, cfg.DBDSN())
 	if err != nil {
 		log.Fatalf("postgres: %v", err)
 	}
 	defer pg.Close()
 
-	// Redis
 	rdb, err := redis.New(ctx, cfg.RedisAddr, cfg.RedisPass, cfg.RedisDB)
 	if err != nil {
 		log.Fatalf("redis: %v", err)
 	}
 	defer rdb.Close()
 
-	// Repositories & Services
+	// --- Ensure AI bot user exists ---
+	botUserID, err := ensureBotUser(ctx, pg, cfg.AIBotUsername)
+	if err != nil {
+		log.Fatalf("ai bot: %v", err)
+	}
+	logger.Info("ai bot user id=%d username=%s", botUserID, cfg.AIBotUsername)
+
+	// --- Auth ---
 	authRepo := auth.NewRepository(pg.Pool)
 	authSvc := auth.NewService(authRepo, cfg.JWTSecret, cfg.JWTExpiryHrs)
 	authHandler := auth.NewHandler(authSvc)
 
+	// --- Rooms / Messages ---
 	roomRepo := room.NewRepository(pg.Pool)
 	roomHandler := room.NewHandler(roomRepo)
-
 	msgRepo := message.NewRepository(pg.Pool)
 	msgHandler := message.NewHandler(msgRepo)
 
+	// --- AI ---
+	llmClient := ai.NewClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMChatModel, cfg.LLMEmbedModel, cfg.LLMEmbedDim)
+	aiRepo := ai.NewRepository(pg.Pool)
+	aiSvc := ai.NewService(llmClient, aiRepo, botUserID, cfg.AIMaxContextTurns)
+	aiHandler := ai.NewHandler(aiSvc)
+
+	// --- WebSocket hub ---
 	instanceID := fmt.Sprintf("instance-%d", time.Now().UnixNano())
 	hub := websocket.NewHub(rdb, instanceID)
 	go hub.Run(ctx)
-	wsHandler := websocket.NewHandler(hub, msgRepo)
+	wsHandler := websocket.NewHandler(hub, msgRepo, aiSvc)
 
-	// Router
+	// --- Router ---
 	mux := http.NewServeMux()
-
-	// Public
 	mux.HandleFunc("POST /api/v1/auth/register", authHandler.Register)
 	mux.HandleFunc("POST /api/v1/auth/login", authHandler.Login)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -66,12 +77,18 @@ func main() {
 		w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	// Protected
 	authMW := middleware.Auth(authSvc)
 	mux.Handle("POST /api/v1/rooms", authMW(http.HandlerFunc(roomHandler.Create)))
 	mux.Handle("GET /api/v1/rooms", authMW(http.HandlerFunc(roomHandler.List)))
 	mux.Handle("POST /api/v1/rooms/{id}/join", authMW(http.HandlerFunc(roomHandler.Join)))
 	mux.Handle("GET /api/v1/messages", authMW(http.HandlerFunc(msgHandler.List)))
+
+	// AI endpoints
+	mux.Handle("GET /api/v1/rooms/{id}/ai", authMW(http.HandlerFunc(aiHandler.GetRoomConfig)))
+	mux.Handle("PUT /api/v1/rooms/{id}/ai", authMW(http.HandlerFunc(aiHandler.SetRoomConfig)))
+	mux.Handle("POST /api/v1/rooms/{id}/ai/ask", authMW(http.HandlerFunc(aiHandler.Ask)))
+
+	// WebSocket
 	mux.Handle("GET /api/v1/ws", authMW(http.HandlerFunc(wsHandler.Connect)))
 
 	srv := &http.Server{
@@ -94,4 +111,19 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server: %v", err)
 	}
+}
+
+// ensureBotUser creates the AI bot user if it doesn't exist and returns its ID.
+func ensureBotUser(ctx context.Context, pg *database.Postgres, username string) (int64, error) {
+	var id int64
+	err := pg.Pool.QueryRow(ctx,
+		`SELECT id FROM users WHERE username=$1`, username).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	err = pg.Pool.QueryRow(ctx,
+		`INSERT INTO users (username, email, password_hash)
+		 VALUES ($1,$2,$3) RETURNING id`,
+		username, username+"@ai.local", "!locked!").Scan(&id)
+	return id, err
 }

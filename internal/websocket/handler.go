@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"real-time-chat-api/internal/ai"
 	"real-time-chat-api/internal/message"
 	"real-time-chat-api/internal/middleware"
 
@@ -19,10 +20,11 @@ var upgrader = websocket.Upgrader{
 type Handler struct {
 	hub     *Hub
 	msgRepo *message.Repository
+	aiSvc   *ai.Service
 }
 
-func NewHandler(hub *Hub, msgRepo *message.Repository) *Handler {
-	return &Handler{hub: hub, msgRepo: msgRepo}
+func NewHandler(hub *Hub, msgRepo *message.Repository, aiSvc *ai.Service) *Handler {
+	return &Handler{hub: hub, msgRepo: msgRepo, aiSvc: aiSvc}
 }
 
 func (h *Handler) Connect(w http.ResponseWriter, r *http.Request) {
@@ -51,10 +53,10 @@ func (h *Handler) Connect(w http.ResponseWriter, r *http.Request) {
 		Username: user.Username,
 		RoomID:   roomID,
 		msgRepo:  h.msgRepo,
+		aiSvc:    h.aiSvc,
 	}
 
 	h.hub.Register(client)
-
 	go client.Conn.WritePump()
 	go client.ReadPump()
 }

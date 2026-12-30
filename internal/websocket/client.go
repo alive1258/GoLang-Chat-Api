@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"real-time-chat-api/internal/ai"
 	"real-time-chat-api/internal/logger"
 	"real-time-chat-api/internal/message"
 )
@@ -15,6 +16,7 @@ type Client struct {
 	Username string
 	RoomID   int64
 	msgRepo  *message.Repository
+	aiSvc    *ai.Service
 }
 
 func (c *Client) ReadPump() {
@@ -60,11 +62,49 @@ func (c *Client) handle(data []byte) {
 			Data:   saved,
 		})
 
+		// --- AI: index message for RAG ---
+		if c.aiSvc != nil {
+			go c.aiSvc.IndexMessage(context.Background(), saved.ID, ev.RoomID, saved.Content)
+
+			// If the message mentions the bot OR the room AI is enabled, generate a reply
+			go c.maybeAIReply(ev.RoomID, ev.Content, saved.ID)
+		}
+
 	case EventJoin:
 		if ev.RoomID != 0 {
 			c.RoomID = ev.RoomID
 		}
 	}
+}
+
+func (c *Client) maybeAIReply(roomID int64, query string, triggerMsgID int64) {
+	ctx := context.Background()
+	cfg, err := c.aiSvc.GetConfig(ctx, roomID)
+	if err != nil || !cfg.Enabled {
+		return
+	}
+
+	reply, err := c.aiSvc.GenerateReply(ctx, roomID, query)
+	if err != nil {
+		logger.Warn("ai reply: %v", err)
+		return
+	}
+	if reply == "" {
+		return
+	}
+
+	saved, err := c.msgRepo.Save(ctx, roomID, c.aiSvc.BotUserID(), reply)
+	if err != nil {
+		logger.Error("save ai reply: %v", err)
+		return
+	}
+	saved.Username = "ai-bot"
+
+	c.Hub.Broadcast(roomID, Event{
+		Type:   EventMessage,
+		RoomID: roomID,
+		Data:   saved,
+	})
 }
 
 func (c *Client) sendJSON(v interface{}) {
