@@ -1,88 +1,80 @@
 package config
 
 import (
-	"time"
+	"fmt"
+	"os"
+	"strconv"
 
-	"github.com/spf13/viper"
+	"github.com/joho/godotenv"
 )
 
 type Config struct {
-    AppName string
-    AppEnv  string
-    AppPort string
+	AppEnv       string
+	ServerPort   string
+	DBHost       string
+	DBPort       string
+	DBUser       string
+	DBPassword   string
+	DBName       string
+	DBSSLMode    string
+	RedisAddr    string
+	RedisPass    string
+	RedisDB      int
+	JWTSecret    string
+	JWTExpiryHrs int
 
-    DBHost     string
-    DBPort     string
-    DBUser     string
-    DBPassword string
-    DBName     string
-    DBSSLMode  string
-
-    RedisHost     string
-    RedisPort     string
-    RedisPassword string
-
-    JWTAccessSecret  string
-    JWTRefreshSecret string
-    JWTAccessExpiry  time.Duration
-    JWTRefreshExpiry time.Duration
-
-    SMTPHost     string
-    SMTPPort     int
-    SMTPUsername string
-    SMTPPassword string
-    SMTPFrom     string
+	// AI
+	LLMProvider      string
+	LLMBaseURL       string
+	LLMAPIKey        string
+	LLMChatModel     string
+	LLMEmbedModel    string
+	LLMEmbedDim      int
+	AIBotUsername    string
+	AIMaxContextTurns int
 }
 
-func Load() (*Config, error) {
-    viper.SetDefault("APP_NAME", "appointment-booking-api")
-    viper.SetDefault("APP_ENV", "development")
-    viper.SetDefault("APP_PORT", "8080")
-    viper.SetDefault("DB_HOST", "localhost")
-    viper.SetDefault("DB_PORT", "5432")
-    viper.SetDefault("DB_USER", "postgres")
-    viper.SetDefault("DB_PASSWORD", "password")
-    viper.SetDefault("DB_NAME", "appointment_db")
-    viper.SetDefault("DB_SSLMODE", "disable")
-    viper.SetDefault("REDIS_HOST", "localhost")
-    viper.SetDefault("REDIS_PORT", "6379")
-    viper.SetDefault("REDIS_PASSWORD", "")
-    viper.SetDefault("JWT_ACCESS_SECRET", "change-me-access")
-    viper.SetDefault("JWT_REFRESH_SECRET", "change-me-refresh")
-    viper.SetDefault("JWT_ACCESS_EXPIRY", "15m")
-    viper.SetDefault("JWT_REFRESH_EXPIRY", "168h")
-    viper.SetDefault("SMTP_HOST", "")
-    viper.SetDefault("SMTP_PORT", 587)
-    viper.SetDefault("SMTP_USERNAME", "")
-    viper.SetDefault("SMTP_PASSWORD", "")
-    viper.SetDefault("SMTP_FROM", "")
+func Load() *Config {
+	_ = godotenv.Load()
+	redisDB, _ := strconv.Atoi(getEnv("REDIS_DB", "0"))
+	jwtExp, _ := strconv.Atoi(getEnv("JWT_EXPIRY_HOURS", "24"))
+	embedDim, _ := strconv.Atoi(getEnv("LLM_EMBED_DIM", "1536"))
+	maxTurns, _ := strconv.Atoi(getEnv("AI_MAX_CONTEXT_TURNS", "10"))
 
-    viper.AutomaticEnv()
-    viper.SetConfigFile(".env")
-    _ = viper.ReadInConfig()
+	return &Config{
+		AppEnv:       getEnv("APP_ENV", "development"),
+		ServerPort:   getEnv("SERVER_PORT", "8080"),
+		DBHost:       getEnv("DB_HOST", "localhost"),
+		DBPort:       getEnv("DB_PORT", "5432"),
+		DBUser:       getEnv("DB_USER", "chatuser"),
+		DBPassword:   getEnv("DB_PASSWORD", "chatpass"),
+		DBName:       getEnv("DB_NAME", "chatdb"),
+		DBSSLMode:    getEnv("DB_SSLMODE", "disable"),
+		RedisAddr:    getEnv("REDIS_ADDR", "localhost:6379"),
+		RedisPass:    getEnv("REDIS_PASSWORD", ""),
+		RedisDB:      redisDB,
+		JWTSecret:    getEnv("JWT_SECRET", "change-me-to-a-32-byte-secret-key-here"),
+		JWTExpiryHrs: jwtExp,
 
-    cfg := &Config{
-        AppName:          viper.GetString("APP_NAME"),
-        AppEnv:           viper.GetString("APP_ENV"),
-        AppPort:          viper.GetString("APP_PORT"),
-        DBHost:           viper.GetString("DB_HOST"),
-        DBPort:           viper.GetString("DB_PORT"),
-        DBUser:           viper.GetString("DB_USER"),
-        DBPassword:       viper.GetString("DB_PASSWORD"),
-        DBName:           viper.GetString("DB_NAME"),
-        DBSSLMode:        viper.GetString("DB_SSLMODE"),
-        RedisHost:        viper.GetString("REDIS_HOST"),
-        RedisPort:        viper.GetString("REDIS_PORT"),
-        RedisPassword:    viper.GetString("REDIS_PASSWORD"),
-        JWTAccessSecret:  viper.GetString("JWT_ACCESS_SECRET"),
-        JWTRefreshSecret: viper.GetString("JWT_REFRESH_SECRET"),
-        JWTAccessExpiry:  viper.GetDuration("JWT_ACCESS_EXPIRY"),
-        JWTRefreshExpiry: viper.GetDuration("JWT_REFRESH_EXPIRY"),
-        SMTPHost:         viper.GetString("SMTP_HOST"),
-        SMTPPort:         viper.GetInt("SMTP_PORT"),
-        SMTPUsername:     viper.GetString("SMTP_USERNAME"),
-        SMTPPassword:     viper.GetString("SMTP_PASSWORD"),
-        SMTPFrom:         viper.GetString("SMTP_FROM"),
-    }
-    return cfg, nil
+		LLMProvider:      getEnv("LLM_PROVIDER", "openai"),
+		LLMBaseURL:       getEnv("LLM_BASE_URL", "https://api.openai.com/v1"),
+		LLMAPIKey:        getEnv("LLM_API_KEY", ""),
+		LLMChatModel:     getEnv("LLM_CHAT_MODEL", "gpt-4o-mini"),
+		LLMEmbedModel:    getEnv("LLM_EMBED_MODEL", "text-embedding-3-small"),
+		LLMEmbedDim:      embedDim,
+		AIBotUsername:    getEnv("AI_BOT_USERNAME", "ai-bot"),
+		AIMaxContextTurns: maxTurns,
+	}
+}
+
+func (c *Config) DBDSN() string {
+	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
+		c.DBUser, c.DBPassword, c.DBHost, c.DBPort, c.DBName, c.DBSSLMode)
+}
+
+func getEnv(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
 }
