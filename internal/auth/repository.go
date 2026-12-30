@@ -3,44 +3,44 @@ package auth
 import (
 	"context"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type User struct {
+	ID           int64
+	Username     string
+	Email        string
+	PasswordHash string
+}
+
 type Repository struct {
-    db *gorm.DB
+	pool *pgxpool.Pool
 }
 
-func NewRepository(db *gorm.DB) *Repository {
-    return &Repository{db: db}
+func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
+
+func (r *Repository) Create(ctx context.Context, username, email, passwordHash string) (*User, error) {
+	u := &User{}
+	err := r.pool.QueryRow(ctx,
+		`INSERT INTO users (username, email, password_hash) VALUES ($1,$2,$3)
+		 RETURNING id, username, email, password_hash`,
+		username, email, passwordHash,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash)
+	return u, err
 }
 
-func (r *Repository) CreateUser(ctx context.Context, user *User) error {
-    return r.db.WithContext(ctx).Create(user).Error
+func (r *Repository) FindByUsername(ctx context.Context, username string) (*User, error) {
+	u := &User{}
+	err := r.pool.QueryRow(ctx,
+		`SELECT id, username, email, password_hash FROM users WHERE username=$1`, username,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash)
+	return u, err
 }
 
-func (r *Repository) FindByEmail(ctx context.Context, email string) (*User, error) {
-    var u User
-    err := r.db.WithContext(ctx).Where("email = ?", email).First(&u).Error
-    return &u, err
-}
-
-func (r *Repository) FindByID(ctx context.Context, id uuid.UUID) (*User, error) {
-    var u User
-    err := r.db.WithContext(ctx).First(&u, "id = ?", id).Error
-    return &u, err
-}
-
-func (r *Repository) SaveRefreshToken(ctx context.Context, rt *RefreshToken) error {
-    return r.db.WithContext(ctx).Create(rt).Error
-}
-
-func (r *Repository) FindRefreshToken(ctx context.Context, token string) (*RefreshToken, error) {
-    var rt RefreshToken
-    err := r.db.WithContext(ctx).Where("token = ? AND revoked = false", token).First(&rt).Error
-    return &rt, err
-}
-
-func (r *Repository) RevokeRefreshToken(ctx context.Context, token string) error {
-    return r.db.WithContext(ctx).Model(&RefreshToken{}).Where("token = ?", token).Update("revoked", true).Error
+func (r *Repository) FindByID(ctx context.Context, id int64) (*User, error) {
+	u := &User{}
+	err := r.pool.QueryRow(ctx,
+		`SELECT id, username, email, password_hash FROM users WHERE id=$1`, id,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash)
+	return u, err
 }
