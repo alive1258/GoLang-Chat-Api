@@ -1,4 +1,4 @@
-.PHONY: run build test docker-up docker-down migrate
+.PHONY: run build test docker-up docker-down migrate tidy fmt vet
 
 run:
 	go run ./cmd/api
@@ -10,10 +10,16 @@ test:
 	go test ./... -v
 
 docker-up:
-	docker-compose -f deployments/docker-compose.yml up --build
+	docker compose up -d --build
 
 docker-down:
-	docker-compose -f deployments/docker-compose.yml down -v
+	docker compose down
 
-migrate:
-	psql -h localhost -U postgres -d appointment_db -f migrations/001_init.sql
+tidy:
+	go mod tidy
+
+fmt:
+	go fmt ./...
+
+vet:
+	go vet ./...
